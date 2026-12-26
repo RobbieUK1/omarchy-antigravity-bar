@@ -103,7 +103,7 @@ Panel {
     active: root.opened
     iconComponent: Component {
       Image {
-        source: Qt.resolvedUrl("antigravity.png")
+        source: Qt.resolvedUrl("antigravity.svg")
         fillMode: Image.PreserveAspectFit
         smooth: true
         mipmap: true
@@ -170,7 +170,7 @@ Panel {
         Image {
           Layout.preferredWidth: Style.space(20)
           Layout.preferredHeight: Style.space(20)
-          source: Qt.resolvedUrl("antigravity.png")
+          source: Qt.resolvedUrl("antigravity.svg")
           fillMode: Image.PreserveAspectFit
           smooth: true
           mipmap: true

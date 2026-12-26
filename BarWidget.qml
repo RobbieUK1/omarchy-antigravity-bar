@@ -10,8 +10,8 @@ import qs.Ui
 
 Panel {
   id: root
-  moduleName: "robbie.antigravity"
-  ipcTarget: "robbie.antigravity"
+  moduleName: "io.github.robbieuk1.antigravity"
+  ipcTarget: "io.github.robbieuk1.antigravity"
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 

@@ -1,11 +1,13 @@
 {
   "schemaVersion": 1,
-  "id": "robbie.antigravity",
+  "id": "io.github.robbieuk1.antigravity",
   "name": "Antigravity",
-  "version": "1.1.0",
-  "author": "Robbie",
+  "version": "1.2.0",
+  "author": "RobbieUK1",
   "license": "MIT",
   "description": "Top bar icon to open or focus Antigravity, with live quota usage on hover and right-click.",
+  "homepage": "https://github.com/RobbieUK1/omarchy-antigravity-bar",
+  "repository": "https://github.com/RobbieUK1/omarchy-antigravity-bar",
   "kinds": [
     "bar-widget"
   ],
@@ -17,6 +19,6 @@
     "description": "Left-click to open or focus Antigravity; hover or right-click to view live quota usage.",
     "category": "Productivity",
     "allowMultiple": false,
-    "defaultSection": "left"
+    "defaultSection": "right"
   }
 }

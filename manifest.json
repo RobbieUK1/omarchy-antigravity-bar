@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "robbie.antigravity",
+  "name": "Antigravity",
+  "version": "1.0.0",
+  "author": "Robbie",
+  "license": "MIT",
+  "description": "Top bar icon to open or focus the Antigravity client.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Antigravity",
+    "description": "Click to open or focus the Antigravity client.",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "left"
+  }
+}

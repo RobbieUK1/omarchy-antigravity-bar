@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Focus existing Antigravity window in Hyprland (moving from special workspace if needed),
+# otherwise launch /usr/bin/antigravity detached.
+client_info="$(hyprctl clients -j 2>/dev/null | python3 -c '
+import sys, json
+try:
+    clients = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for c in clients:
+    cls = (c.get("class") or "").lower()
+    icls = (c.get("initialClass") or "").lower()
+    if cls == "antigravity" or icls == "antigravity":
+        ws = (c.get("workspace") or {}).get("name") or ""
+        addr = c.get("address") or ""
+        if addr:
+            print(f"{addr}\t{ws}")
+            break
+' || true)"
+
+if [[ -n "$client_info" ]]; then
+    addr="${client_info%%	*}"
+    ws="${client_info#*	}"
+    if [[ "$ws" == special:* ]]; then
+        active_ws="$(hyprctl activeworkspace -j 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' || true)"
+        if [[ -n "$active_ws" ]]; then
+            hyprctl dispatch movetoworkspace "${active_ws},address:${addr}" >/dev/null 2>&1 || true
+        fi
+    fi
+    hyprctl dispatch focuswindow "address:${addr}" >/dev/null 2>&1 && exit 0
+fi
+
+nohup /usr/bin/antigravity >/dev/null 2>&1 &
+disown || true

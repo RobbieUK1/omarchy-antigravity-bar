@@ -29,11 +29,7 @@ Panel {
   property bool refreshing: false
 
   function openClient() {
-    if (root.bar) {
-      root.bar.run("bash " + JSON.stringify(root.launcher))
-    } else {
-      Quickshell.execDetached(["bash", root.launcher])
-    }
+    Quickshell.execDetached(["bash", root.launcher])
   }
 
   function refreshUsage() {
@@ -54,7 +50,7 @@ Panel {
 
   Process {
     id: usageProc
-    command: ["bash", root.usageScript]
+    command: ["python3", root.usageScript]
     running: false
     stdout: StdioCollector {
       onStreamFinished: {

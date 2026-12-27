@@ -1,28 +1,114 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Fetch Antigravity quota usage via `agy usage --json` with strict output bounds."""
 
-AGY_BIN="$(command -v agy 2>/dev/null || true)"
-if [[ -z "$AGY_BIN" && -x "${HOME}/.local/bin/agy" ]]; then
-    AGY_BIN="${HOME}/.local/bin/agy"
-fi
+from __future__ import annotations
 
-if [[ -z "$AGY_BIN" ]]; then
-    printf '{"ok":false,"error":"agy CLI not found in PATH or ~/.local/bin/agy"}\n'
-    exit 0
-fi
-
-RAW="$(timeout 15 "$AGY_BIN" usage --json 2>&1 || true)"
-
-python3 - "$RAW" <<'PY'
 import datetime as dt
 import json
+import os
+import selectors
+import shutil
+import subprocess
 import sys
+import time
+from pathlib import Path
 
-raw = (sys.argv[1] or "").strip()
-now_utc = dt.datetime.now(dt.timezone.utc)
-now_local = dt.datetime.now().strftime("%H:%M")
+TIMEOUT_SECONDS = 15.0
+MAX_STDOUT_BYTES = 262_144  # 256 KiB hard cap
+MAX_STDERR_BYTES = 16_384   # 16 KiB hard cap
 
-def format_reset(reset_iso: str, frac: float) -> str:
+
+def emit_error(message: str, updated_at: str) -> None:
+    print(
+        json.dumps(
+            {
+                "ok": False,
+                "error": message,
+                "updatedAt": updated_at,
+                "tooltip": "Antigravity\nLeft-click: Open · Right-click: Usage",
+                "groups": [],
+            }
+        )
+    )
+    sys.exit(0)
+
+
+def find_agy_binary() -> str | None:
+    found = shutil.which("agy")
+    if found:
+        return found
+    candidate = Path.home() / ".local" / "bin" / "agy"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
+def run_bounded(cmd: list[str]) -> tuple[int, bytes, bytes, bool, bool]:
+    """Run command with wall-clock timeout and strict byte caps on stdout/stderr."""
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+    sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+    out_buf = bytearray()
+    err_buf = bytearray()
+    oversized = False
+    timed_out = False
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+
+    try:
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                proc.kill()
+                break
+            events = sel.select(timeout=min(0.25, remaining))
+            for key, _ in events:
+                stream = key.fileobj
+                tag = key.data
+                chunk = os.read(stream.fileno(), 4096)
+                if not chunk:
+                    sel.unregister(stream)
+                    stream.close()
+                    continue
+                if tag == "stdout":
+                    if len(out_buf) + len(chunk) > MAX_STDOUT_BYTES:
+                        oversized = True
+                        proc.kill()
+                        break
+                    out_buf.extend(chunk)
+                else:
+                    if len(err_buf) < MAX_STDERR_BYTES:
+                        space = MAX_STDERR_BYTES - len(err_buf)
+                        err_buf.extend(chunk[:space])
+            if oversized:
+                break
+    finally:
+        for key in list(sel.get_map().values()):
+            try:
+                sel.unregister(key.fileobj)
+                key.fileobj.close()
+            except Exception:
+                pass
+        sel.close()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+
+    return proc.returncode or 0, bytes(out_buf), bytes(err_buf), oversized, timed_out
+
+
+def format_reset(reset_iso: str, frac: float, now_utc: dt.datetime) -> str:
     if not reset_iso:
         return "Full" if frac >= 0.999 else ""
     try:
@@ -44,74 +130,121 @@ def format_reset(reset_iso: str, frac: float) -> str:
     except Exception:
         return ""
 
-# Extract JSON object even if CLI printed a status line before it
-start = raw.find("{")
-if start == -1:
-    err = raw.splitlines()[-1].strip() if raw else "Unable to read Antigravity usage"
-    print(json.dumps({"ok": False, "error": err, "updatedAt": now_local}))
-    sys.exit(0)
 
-try:
-    payload = json.loads(raw[start:])
-except Exception as exc:
-    print(json.dumps({"ok": False, "error": f"Parse error: {exc}", "updatedAt": now_local}))
-    sys.exit(0)
+def main() -> None:
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    now_local = dt.datetime.now().strftime("%H:%M")
 
-cmd_data = (payload.get("command") or {}).get("data") or {}
-raw_groups = cmd_data.get("groups") or []
-if not raw_groups:
-    err = payload.get("error") or payload.get("response") or "No usage data returned"
-    print(json.dumps({"ok": False, "error": str(err).strip(), "updatedAt": now_local}))
-    sys.exit(0)
+    agy_bin = find_agy_binary()
+    if not agy_bin:
+        emit_error("Antigravity CLI (`agy`) not found.", now_local)
 
-groups_out = []
-tooltip_lines = ["Antigravity Usage"]
+    try:
+        rc, out_bytes, err_bytes, oversized, timed_out = run_bounded(
+            [agy_bin, "usage", "--json"]
+        )
+    except OSError:
+        emit_error("Unable to start Antigravity CLI.", now_local)
 
-for g in raw_groups:
-    g_name = str(g.get("name") or "Models")
-    g_desc = str(g.get("description") or "").replace("Models within this group: ", "")
-    raw_buckets = list(g.get("buckets") or [])
-    # Sort 5h window first, then weekly, then anything else
-    order = {"5h": 0, "weekly": 1}
-    raw_buckets.sort(key=lambda b: order.get(str(b.get("window") or ""), 9))
+    if timed_out:
+        emit_error("Timed out checking Antigravity quota.", now_local)
+    if oversized:
+        emit_error("Antigravity quota response exceeded size limit.", now_local)
 
-    buckets_out = []
-    short_parts = []
-    for b in raw_buckets:
-        win = str(b.get("window") or "")
-        frac = float(b.get("remaining_fraction") if b.get("remaining_fraction") is not None else 0.0)
-        frac = max(0.0, min(1.0, frac))
-        pct = int(round(frac * 100))
-        reset_iso = str(b.get("reset_time") or "")
-        reset_txt = format_reset(reset_iso, frac)
-        label = "5-Hour Remaining" if win == "5h" else ("Weekly Remaining" if win == "weekly" else str(b.get("name") or win))
-        short_win = "5h" if win == "5h" else ("wk" if win == "weekly" else win)
-        short_parts.append(f"{short_win}: {pct}%")
-        buckets_out.append({
-            "id": str(b.get("id") or ""),
-            "label": label,
-            "window": win,
-            "fraction": frac,
-            "percent": pct,
-            "resetText": reset_txt,
-        })
+    combined_lower = (out_bytes + b"\n" + err_bytes).decode("utf-8", errors="ignore").lower()
+    raw_text = out_bytes.decode("utf-8", errors="ignore").strip()
+    start = raw_text.find("{")
 
-    short_group = "Gemini" if "gemini" in g_name.lower() else ("Claude/GPT" if "claude" in g_name.lower() else g_name)
-    if short_parts:
-        tooltip_lines.append(f"{short_group}: " + " · ".join(short_parts))
+    if rc != 0 or start == -1:
+        if "sign in" in combined_lower or "login" in combined_lower or "auth" in combined_lower:
+            emit_error("Sign in via `agy` to view Antigravity quota.", now_local)
+        emit_error("Unable to fetch Antigravity quota.", now_local)
 
-    groups_out.append({
-        "name": g_name,
-        "models": g_desc,
-        "buckets": buckets_out,
-    })
+    try:
+        payload = json.loads(raw_text[start:])
+    except Exception:
+        emit_error("Antigravity quota response could not be parsed.", now_local)
 
-tooltip_lines.append("Left-click: Open · Right-click: Usage")
+    if not isinstance(payload, dict):
+        emit_error("Antigravity quota response was invalid.", now_local)
 
-print(json.dumps({
-    "ok": True,
-    "updatedAt": now_local,
-    "tooltip": "\n".join(tooltip_lines),
-    "groups": groups_out,
-}))
-PY
+    cmd_data = (payload.get("command") or {}).get("data") or {}
+    raw_groups = cmd_data.get("groups") or []
+    if not isinstance(raw_groups, list) or not raw_groups:
+        emit_error("No Antigravity quota data available.", now_local)
+
+    groups_out = []
+    tooltip_lines = ["Antigravity Usage"]
+
+    for g in raw_groups:
+        if not isinstance(g, dict):
+            continue
+        g_name = str(g.get("name") or "Models")
+        g_desc = str(g.get("description") or "").replace("Models within this group: ", "")
+        raw_buckets = [b for b in (g.get("buckets") or []) if isinstance(b, dict)]
+        order = {"5h": 0, "weekly": 1}
+        raw_buckets.sort(key=lambda b: order.get(str(b.get("window") or ""), 9))
+
+        buckets_out = []
+        short_parts = []
+        for b in raw_buckets:
+            win = str(b.get("window") or "")
+            raw_frac = b.get("remaining_fraction")
+            try:
+                frac = float(raw_frac) if raw_frac is not None else 0.0
+            except (TypeError, ValueError):
+                frac = 0.0
+            frac = max(0.0, min(1.0, frac))
+            pct = int(round(frac * 100))
+            reset_iso = str(b.get("reset_time") or "")
+            reset_txt = format_reset(reset_iso, frac, now_utc)
+            label = (
+                "5-Hour Remaining"
+                if win == "5h"
+                else ("Weekly Remaining" if win == "weekly" else str(b.get("name") or win))
+            )
+            short_win = "5h" if win == "5h" else ("wk" if win == "weekly" else win)
+            short_parts.append(f"{short_win}: {pct}%")
+            buckets_out.append(
+                {
+                    "id": str(b.get("id") or ""),
+                    "label": label,
+                    "window": win,
+                    "fraction": frac,
+                    "percent": pct,
+                    "resetText": reset_txt,
+                }
+            )
+
+        short_group = (
+            "Gemini"
+            if "gemini" in g_name.lower()
+            else ("Claude/GPT" if "claude" in g_name.lower() else g_name)
+        )
+        if short_parts:
+            tooltip_lines.append(f"{short_group}: " + " · ".join(short_parts))
+
+        groups_out.append(
+            {
+                "name": g_name,
+                "models": g_desc,
+                "buckets": buckets_out,
+            }
+        )
+
+    tooltip_lines.append("Left-click: Open · Right-click: Usage")
+
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "updatedAt": now_local,
+                "tooltip": "\n".join(tooltip_lines),
+                "groups": groups_out,
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.robbieuk1.antigravity",
   "name": "Antigravity",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "RobbieUK1",
   "license": "MIT",
   "description": "Top bar icon to open or focus Antigravity, with live quota usage on hover and right-click.",
